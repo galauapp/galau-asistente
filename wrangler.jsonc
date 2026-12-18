@@ -7,7 +7,7 @@
     {
       "binding": "DB",
       "database_name": "galau-db",
-      "database_id": "REEMPLAZAR_CON_EL_ID_DE_D1"
+      "database_id": "4ae8210f-a2a9-45f7-96b6-05e98553a8de"
     }
   ],
   // Revisión de correo cada 30 minutos (el plan gratuito admite hasta 5 tareas programadas)

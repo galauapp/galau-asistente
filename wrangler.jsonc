@@ -1,0 +1,17 @@
+{
+  "name": "galau-asistente",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "galau-db",
+      "database_id": "REEMPLAZAR_CON_EL_ID_DE_D1"
+    }
+  ],
+  // Revisión de correo cada 30 minutos (el plan gratuito admite hasta 5 tareas programadas)
+  "triggers": { "crons": ["*/30 * * * *"] }
+  // Secretos (se guardan en Cloudflare, nunca en el repositorio):
+  //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ENCRYPTION_KEY, ANTHROPIC_API_KEY
+}

@@ -16,9 +16,11 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
-async function importKey(keyB64: string): Promise<CryptoKey> {
-  const raw = fromBase64(keyB64);
-  if (raw.length !== 32) throw new Error("ENCRYPTION_KEY debe ser de 32 bytes en base64");
+// Acepta cualquier cadena secreta de 24+ caracteres y la convierte en una clave
+// AES-256 mediante SHA-256 (no hace falta que sea base64 de 32 bytes).
+async function importKey(secret: string): Promise<CryptoKey> {
+  if (!secret || secret.length < 24) throw new Error("ENCRYPTION_KEY debe tener al menos 24 caracteres");
+  const raw = await crypto.subtle.digest("SHA-256", enc.encode(secret));
   return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 

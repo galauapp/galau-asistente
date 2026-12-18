@@ -44,9 +44,9 @@ export async function countUnread(token: string): Promise<number> {
   return j.messagesUnread ?? 0;
 }
 
-/** IDs de correos sin leer recientes en la bandeja de entrada (excluye promociones y redes). */
+/** IDs de los últimos correos de la bandeja de entrada (excluye promociones y redes). */
 export async function listRecentUnread(token: string, max: number): Promise<{ id: string; threadId: string }[]> {
-  const q = encodeURIComponent("is:unread in:inbox newer_than:3d -category:promotions -category:social");
+  const q = encodeURIComponent("in:inbox newer_than:14d -category:promotions -category:social");
   const j = await gmail<{ messages?: { id: string; threadId: string }[] }>(token, `messages?q=${q}&maxResults=${max}`);
   return j.messages ?? [];
 }
@@ -60,4 +60,41 @@ export async function getMeta(token: string, id: string): Promise<MailMeta> {
   }>(token, `messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
   const h = (n: string) => j.payload?.headers?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
   return { id: j.id, threadId: j.threadId, from: h("from"), subject: h("subject"), snippet: j.snippet ?? "" };
+}
+
+export async function searchMail(token: string, query: string, max = 10): Promise<MailMeta[]> {
+  const q = encodeURIComponent(query);
+  const j = await gmail<{ messages?: { id: string }[] }>(token, `messages?q=${q}&maxResults=${Math.min(max, 15)}`);
+  return Promise.all((j.messages ?? []).map((m) => getMeta(token, m.id)));
+}
+
+async function cal<T>(token: string, path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`https://www.googleapis.com/calendar/v3/${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  });
+  if (!res.ok) throw new Error(`calendar_${res.status}`);
+  return (await res.json()) as T;
+}
+
+export async function listEvents(token: string, timeMin: string, timeMax: string) {
+  const q = new URLSearchParams({ timeMin, timeMax, singleEvents: "true", orderBy: "startTime", maxResults: "25" });
+  const j = await cal<{ items?: { summary?: string; start?: { dateTime?: string; date?: string }; end?: { dateTime?: string; date?: string }; attendees?: unknown[] }[] }>(
+    token,
+    `calendars/primary/events?${q}`
+  );
+  return (j.items ?? []).map((e) => ({
+    titulo: e.summary ?? "(sin título)",
+    inicio: e.start?.dateTime ?? e.start?.date,
+    fin: e.end?.dateTime ?? e.end?.date,
+    invitados: e.attendees?.length ?? 0,
+  }));
+}
+
+export async function busyTimes(token: string, timeMin: string, timeMax: string) {
+  const j = await cal<{ calendars?: Record<string, { busy?: { start: string; end: string }[] }> }>(token, "freeBusy", {
+    method: "POST",
+    body: JSON.stringify({ timeMin, timeMax, items: [{ id: "primary" }] }),
+  });
+  return j.calendars?.primary?.busy ?? [];
 }

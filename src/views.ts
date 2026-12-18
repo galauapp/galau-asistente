@@ -59,6 +59,7 @@ export interface TriageRow {
   sender: string | null;
   subject: string | null;
   summary: string | null;
+  action?: string | null;
   priority: string | null;
   needs_reply: number;
 }
@@ -84,7 +85,7 @@ export function dashboard(
         .map(
           (i) => `<div class="card"><span class="pill">${esc(i.priority)}</span>${i.needs_reply ? ' <span class="pill">responder</span>' : ""}
 <strong> ${esc(i.sender)}</strong> · ${esc(i.subject)}
-<p class="muted">${esc(i.summary)}</p></div>`
+<p class="muted">${esc(i.summary)}</p>${i.action ? `<p><strong>Sugerencia:</strong> ${esc(i.action)}</p>` : ""}</div>`
         )
         .join("")
     : `<div class="card muted">Aún no hay correos analizados. Pulsa "Revisar ahora" o espera a la próxima revisión automática (cada 30 minutos).</div>`;
@@ -106,8 +107,17 @@ export function dashboard(
     `<header><div><h1>Panel</h1><span class="muted">${esc(user.email)}</span></div>
 <form method="post" action="/auth/logout"><button class="btn ghost">Salir</button></form></header>
 ${banner}
-<form method="post" action="/triage/run"><button class="btn">Revisar ahora</button></form>
-<p class="muted">${count("alta")} alta · ${count("media")} media · ${count("baja")} baja · ${count("ignorar")} ignorar</p>
+<div class="card"><strong>Resumen:</strong> ${items.length} correos analizados · ${count("alta")} de prioridad alta · ${items.filter((i) => i.needs_reply).length} esperan tu respuesta · ${count("ignorar")} para ignorar.</div>
+<form method="post" action="/triage/run" onsubmit="this.querySelector('button').textContent='Revisando… (puede tardar 20 s)'"><button class="btn">Revisar los últimos 30 correos</button></form>
+<h2>Pregúntale a GALAU</h2>
+<div class="card"><div id="log" style="max-height:320px;overflow:auto"></div>
+<form id="chat" style="display:flex;gap:8px;margin-top:8px"><input id="msg" autocomplete="off" placeholder="Ej: ¿qué debería responder primero? ¿Qué tengo mañana en el calendario?" style="flex:1;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit"><button class="btn">Enviar</button></form></div>
+<script>
+const hist=[];const log=document.getElementById('log');
+function add(who,t){const d=document.createElement('p');d.style.whiteSpace='pre-wrap';d.innerHTML='<strong></strong> <span></span>';d.children[0].textContent=who+':';d.children[1].textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
+document.getElementById('chat').addEventListener('submit',async e=>{e.preventDefault();const i=document.getElementById('msg');const m=i.value.trim();if(!m)return;i.value='';add('Tú',m);const w=add('GALAU','pensando…');
+try{const r=await fetch('/chat',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({message:m,history:hist})});const j=await r.json();w.children[1].textContent=j.reply;hist.push({role:'user',text:m},{role:'assistant',text:j.reply})}catch(x){w.children[1].textContent='Error de conexión'}});
+</script>
 <h2>Prioridades</h2>${rows}
 <h2>Borradores pendientes de tu aprobación</h2>${draftRows}
 <h2>Tus datos</h2>

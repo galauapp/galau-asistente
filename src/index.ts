@@ -1,6 +1,7 @@
 import { Env } from "./env";
 import { deleteAccount, finishLogin, getUser, logout, startLogin } from "./auth";
-import { runAll, runTriage } from "./triage";
+import { runAll, runTriage, ensureSchema } from "./triage";
+import { chat } from "./chat";
 import { dashboard, DraftRow, landing, privacy, TriageRow } from "./views";
 
 // Quita espacios o saltos de línea que se cuelan al pegar secretos en Cloudflare.
@@ -30,9 +31,10 @@ export default {
     if (!user) return Response.redirect(`${url.origin}/`, 302);
 
     if (req.method === "GET" && path === "/dashboard") {
+      await ensureSchema(env);
       const { results } = await env.DB.prepare(
-        `SELECT sender, subject, summary, priority, needs_reply FROM triage_items
-         WHERE user_id = ? ORDER BY created_at DESC LIMIT 30`
+        `SELECT sender, subject, summary, action, priority, needs_reply FROM triage_items
+         WHERE user_id = ? ORDER BY created_at DESC LIMIT 40`
       )
         .bind(user.id)
         .all<TriageRow>();
@@ -42,6 +44,19 @@ export default {
         .bind(user.id)
         .all<DraftRow>();
       return dashboard(user, results, drafts.results, url.searchParams.get("ok"), url.searchParams.get("err"));
+    }
+
+    if (req.method === "POST" && path === "/chat") {
+      if (!(req.headers.get("content-type") ?? "").includes("application/json")) return new Response("Bad request", { status: 400 });
+      try {
+        await ensureSchema(env);
+        const b = (await req.json()) as { message?: string; history?: { role: string; text: string }[] };
+        const reply = await chat(env, user.id, b.history ?? [], b.message ?? "");
+        return Response.json({ reply });
+      } catch (e) {
+        const m = String(e).replace("Error: ", "");
+        return Response.json({ reply: m === "token_caducado" ? "Tu conexión con Google caducó. Sal y vuelve a entrar con Google." : `Error: ${m}` });
+      }
     }
 
     if (req.method === "POST" && path === "/triage/run") {

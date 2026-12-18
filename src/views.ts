@@ -63,21 +63,53 @@ export interface TriageRow {
   needs_reply: number;
 }
 
-export function dashboard(user: { email: string; name: string | null }, items: TriageRow[]): Response {
-  const rows = items.length
-    ? items
+export interface DraftRow {
+  to_addr: string;
+  subject: string;
+  body: string;
+}
+
+export function dashboard(
+  user: { email: string; name: string | null },
+  items: TriageRow[],
+  drafts: DraftRow[] = [],
+  ok: string | null = null,
+  err: string | null = null
+): Response {
+  const order: Record<string, number> = { alta: 0, media: 1, baja: 2, ignorar: 3 };
+  const sorted = [...items].sort((a, b) => (order[a.priority ?? "media"] ?? 1) - (order[b.priority ?? "media"] ?? 1));
+  const count = (p: string) => items.filter((i) => i.priority === p).length;
+  const rows = sorted.length
+    ? sorted
         .map(
-          (i) => `<div class="card"><span class="pill">${esc(i.priority)}</span>
+          (i) => `<div class="card"><span class="pill">${esc(i.priority)}</span>${i.needs_reply ? ' <span class="pill">responder</span>' : ""}
 <strong> ${esc(i.sender)}</strong> · ${esc(i.subject)}
 <p class="muted">${esc(i.summary)}</p></div>`
         )
         .join("")
-    : `<div class="card muted">Aún no hay correos analizados. La primera revisión llega en los próximos 30 minutos.</div>`;
+    : `<div class="card muted">Aún no hay correos analizados. Pulsa "Revisar ahora" o espera a la próxima revisión automática (cada 30 minutos).</div>`;
+  const draftRows = drafts.length
+    ? drafts
+        .map(
+          (d) => `<div class="card"><strong>Para: ${esc(d.to_addr)}</strong><br>${esc(d.subject)}
+<p style="white-space:pre-wrap">${esc(d.body)}</p><p class="muted">Borrador propuesto por IA. No se envía nada sin tu aprobación.</p></div>`
+        )
+        .join("")
+    : `<div class="card muted">No hay borradores pendientes.</div>`;
+  const banner = err
+    ? `<div class="card">No se pudo revisar: ${esc(err)}. Si dice token_caducado, sal y vuelve a entrar con Google (en modo prueba la conexión caduca cada 7 días).</div>`
+    : ok !== null
+      ? `<div class="card">Revisión terminada: ${esc(ok)} correos nuevos analizados.</div>`
+      : "";
   return page(
     "Panel · GALAU",
     `<header><div><h1>Panel</h1><span class="muted">${esc(user.email)}</span></div>
 <form method="post" action="/auth/logout"><button class="btn ghost">Salir</button></form></header>
+${banner}
+<form method="post" action="/triage/run"><button class="btn">Revisar ahora</button></form>
+<p class="muted">${count("alta")} alta · ${count("media")} media · ${count("baja")} baja · ${count("ignorar")} ignorar</p>
 <h2>Prioridades</h2>${rows}
+<h2>Borradores pendientes de tu aprobación</h2>${draftRows}
 <h2>Tus datos</h2>
 <form method="post" action="/account/delete" onsubmit="return confirm('Se borrarán todos tus datos. ¿Seguro?')">
 <button class="btn ghost">Borrar mis datos y desconectar</button></form>`

@@ -1,0 +1,63 @@
+import { Env } from "./env";
+import { decrypt } from "./crypto";
+
+export interface MailMeta {
+  id: string;
+  threadId: string;
+  from: string;
+  subject: string;
+  snippet: string;
+}
+
+/** Cambia el refresh token guardado (cifrado) por un access token de corta vida. */
+export async function getAccessToken(env: Env, userId: string): Promise<string> {
+  const row = await env.DB.prepare("SELECT refresh_token_enc FROM google_tokens WHERE user_id = ?")
+    .bind(userId)
+    .first<{ refresh_token_enc: string }>();
+  if (!row) throw new Error("sin_token");
+  const refresh = await decrypt(row.refresh_token_enc, env.ENCRYPTION_KEY);
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: refresh,
+      grant_type: "refresh_token",
+    }),
+  });
+  if (!res.ok) throw new Error("token_caducado"); // en modo prueba caduca a los 7 días
+  const j = (await res.json()) as { access_token: string };
+  return j.access_token;
+}
+
+async function gmail<T>(token: string, path: string): Promise<T> {
+  const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`gmail_${res.status}`);
+  return (await res.json()) as T;
+}
+
+export async function countUnread(token: string): Promise<number> {
+  const j = await gmail<{ messagesUnread?: number }>(token, "labels/INBOX");
+  return j.messagesUnread ?? 0;
+}
+
+/** IDs de correos sin leer recientes en la bandeja de entrada (excluye promociones y redes). */
+export async function listRecentUnread(token: string, max: number): Promise<{ id: string; threadId: string }[]> {
+  const q = encodeURIComponent("is:unread in:inbox newer_than:3d -category:promotions -category:social");
+  const j = await gmail<{ messages?: { id: string; threadId: string }[] }>(token, `messages?q=${q}&maxResults=${max}`);
+  return j.messages ?? [];
+}
+
+export async function getMeta(token: string, id: string): Promise<MailMeta> {
+  const j = await gmail<{
+    id: string;
+    threadId: string;
+    snippet?: string;
+    payload?: { headers?: { name: string; value: string }[] };
+  }>(token, `messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
+  const h = (n: string) => j.payload?.headers?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
+  return { id: j.id, threadId: j.threadId, from: h("from"), subject: h("subject"), snippet: j.snippet ?? "" };
+}

@@ -2,8 +2,18 @@ import { Env } from "./env";
 import { deleteAccount, finishLogin, getUser, logout, startLogin } from "./auth";
 import { dashboard, landing, privacy, TriageRow } from "./views";
 
+// Quita espacios o saltos de línea que se cuelan al pegar secretos en Cloudflare.
+function clean(env: Env): Env {
+  const e = { ...env } as Env;
+  for (const k of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ENCRYPTION_KEY", "ANTHROPIC_API_KEY"] as const) {
+    if (typeof e[k] === "string") (e as any)[k] = (e[k] as string).trim();
+  }
+  return e;
+}
+
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, rawEnv: Env): Promise<Response> {
+    const env = clean(rawEnv);
     const url = new URL(req.url);
     const path = url.pathname;
 

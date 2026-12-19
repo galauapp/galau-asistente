@@ -96,11 +96,12 @@ export async function chat(env: Env, userId: string, history: { role: string; te
     { role: "user", content: message.slice(0, 2000) },
   ];
 
+  const sys = system(); // fijo durante toda la consulta: los bloques de razonamiento firmados exigen el mismo prefijo
   for (let i = 0; i < 6; i++) {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: MODEL, max_tokens: 2000, system: system(), tools: TOOLS, messages }),
+      body: JSON.stringify({ model: MODEL, max_tokens: 2000, system: sys, tools: TOOLS, messages }),
     });
     if (!res.ok) throw new Error(`claude_${res.status}: ${(await res.text()).slice(0, 300)}`);
     const j = (await res.json()) as { stop_reason: string; content: { type: string; text?: string; id?: string; name?: string; input?: Record<string, string> }[] };

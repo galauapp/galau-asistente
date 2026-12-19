@@ -28,7 +28,7 @@ async function classify(env: Env, mails: MailMeta[]): Promise<Verdict[]> {
     headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({ model: MODEL, max_tokens: 8000, system: SYSTEM, messages: [{ role: "user", content }] }),
   });
-  if (!res.ok) throw new Error(`claude_${res.status}`);
+  if (!res.ok) throw new Error(`claude_${res.status}: ${(await res.text()).slice(0, 300)}`);
   const j = (await res.json()) as { content: { type: string; text?: string }[] };
   const text = j.content.find((c) => c.type === "text")?.text ?? "[]";
   const start = text.indexOf("[");

@@ -98,3 +98,33 @@ export async function busyTimes(token: string, timeMin: string, timeMax: string)
   });
   return j.calendars?.primary?.busy ?? [];
 }
+
+function b64(bytes: Uint8Array): string {
+  let t = "";
+  for (const b of bytes) t += String.fromCharCode(b);
+  return btoa(t);
+}
+function b64url(bytes: Uint8Array): string {
+  return b64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Envía un correo desde la cuenta del usuario. Solo se llama tras su aprobación explícita. */
+export async function sendMail(token: string, to: string, subject: string, body: string, threadId?: string | null): Promise<void> {
+  const enc = new TextEncoder();
+  const clean = (x: string) => x.replace(/[\r\n]+/g, " ").trim();
+  const mime = [
+    `To: ${clean(to)}`,
+    `Subject: =?UTF-8?B?${b64(enc.encode(clean(subject)))}?=`,
+    "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    b64(enc.encode(body)).replace(/(.{76})/g, "$1\r\n"),
+  ].join("\r\n");
+  const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ raw: b64url(enc.encode(mime)), ...(threadId ? { threadId } : {}) }),
+  });
+  if (!res.ok) throw new Error(`gmail_envio_${res.status}`);
+}

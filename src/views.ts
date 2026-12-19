@@ -65,6 +65,7 @@ export interface TriageRow {
 }
 
 export interface DraftRow {
+  id: string;
   to_addr: string;
   subject: string;
   body: string;
@@ -75,7 +76,8 @@ export function dashboard(
   items: TriageRow[],
   drafts: DraftRow[] = [],
   ok: string | null = null,
-  err: string | null = null
+  err: string | null = null,
+  sent = false
 ): Response {
   const order: Record<string, number> = { alta: 0, media: 1, baja: 2, ignorar: 3 };
   const sorted = [...items].sort((a, b) => (order[a.priority ?? "media"] ?? 1) - (order[b.priority ?? "media"] ?? 1));
@@ -93,13 +95,19 @@ export function dashboard(
     ? drafts
         .map(
           (d) => `<div class="card"><strong>Para: ${esc(d.to_addr)}</strong><br>${esc(d.subject)}
-<p style="white-space:pre-wrap">${esc(d.body)}</p><p class="muted">Borrador propuesto por IA. No se envía nada sin tu aprobación.</p></div>`
+<form method="post" action="/drafts/send"><input type="hidden" name="id" value="${esc(d.id)}">
+<textarea name="body" rows="7" style="width:100%;margin:8px 0;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit">${esc(d.body)}</textarea>
+<button class="btn" onclick="return confirm('¿Enviar este correo?')">Aprobar y enviar</button>
+<button class="btn ghost" formaction="/drafts/discard">Descartar</button></form>
+<p class="muted">Borrador propuesto por IA. Puedes editarlo; no se envía nada sin que pulses el botón.</p></div>`
         )
         .join("")
     : `<div class="card muted">No hay borradores pendientes.</div>`;
   const banner = err
     ? `<div class="card">No se pudo revisar: ${esc(err)}. Si dice token_caducado, sal y vuelve a entrar con Google (en modo prueba la conexión caduca cada 7 días).</div>`
-    : ok !== null
+    : sent
+      ? `<div class="card">Correo enviado.</div>`
+      : ok !== null
       ? `<div class="card">Revisión terminada: ${esc(ok)} correos nuevos analizados.</div>`
       : "";
   return page(

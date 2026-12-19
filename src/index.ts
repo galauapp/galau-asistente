@@ -2,6 +2,7 @@ import { Env } from "./env";
 import { deleteAccount, finishLogin, getUser, logout, startLogin } from "./auth";
 import { runAll, runTriage, ensureSchema } from "./triage";
 import { chat } from "./chat";
+import { getAccessToken, sendMail } from "./google";
 import { dashboard, DraftRow, landing, privacy, TriageRow } from "./views";
 
 // Quita espacios o saltos de línea que se cuelan al pegar secretos en Cloudflare.
@@ -39,11 +40,11 @@ export default {
         .bind(user.id)
         .all<TriageRow>();
       const drafts = await env.DB.prepare(
-        `SELECT to_addr, subject, body FROM drafts WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 20`
+        `SELECT id, to_addr, subject, body FROM drafts WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 20`
       )
         .bind(user.id)
         .all<DraftRow>();
-      return dashboard(user, results, drafts.results, url.searchParams.get("ok"), url.searchParams.get("err"));
+      return dashboard(user, results, drafts.results, url.searchParams.get("ok"), url.searchParams.get("err"), url.searchParams.get("sent") === "1");
     }
 
     if (req.method === "POST" && path === "/chat") {
@@ -57,6 +58,34 @@ export default {
         const m = String(e).replace("Error: ", "");
         return Response.json({ reply: m === "token_caducado" ? "Tu conexión con Google caducó. Sal y vuelve a entrar con Google." : `Error: ${m}` });
       }
+    }
+
+    if (req.method === "POST" && (path === "/drafts/send" || path === "/drafts/discard")) {
+      const f = await req.formData();
+      const id = String(f.get("id") ?? "");
+      const d = await env.DB.prepare(
+        `SELECT d.id, d.to_addr, d.subject, d.body, t.gmail_thread_id FROM drafts d LEFT JOIN triage_items t ON t.id = d.triage_item_id
+         WHERE d.id = ? AND d.user_id = ? AND d.status = 'pending'`
+      )
+        .bind(id, user.id)
+        .first<{ id: string; to_addr: string; subject: string; body: string; gmail_thread_id: string | null }>();
+      if (!d) return Response.redirect(`${url.origin}/dashboard?err=borrador_no_encontrado`, 303);
+      if (path === "/drafts/discard") {
+        await env.DB.prepare("UPDATE drafts SET status = 'discarded' WHERE id = ?").bind(id).run();
+        return Response.redirect(`${url.origin}/dashboard`, 303);
+      }
+      // El usuario pulsó Enviar: puede haber editado el texto antes.
+      const body = String(f.get("body") ?? d.body).slice(0, 4000);
+      try {
+        const token = await getAccessToken(env, user.id);
+        await sendMail(token, d.to_addr, d.subject, body, d.gmail_thread_id);
+        await env.DB.prepare("UPDATE drafts SET status = 'sent', body = ?, sent_at = ? WHERE id = ?")
+          .bind(body, Math.floor(Date.now() / 1000), id)
+          .run();
+      } catch (e) {
+        return Response.redirect(`${url.origin}/dashboard?err=${encodeURIComponent(String(e).replace("Error: ", ""))}`, 303);
+      }
+      return Response.redirect(`${url.origin}/dashboard?sent=1`, 303);
     }
 
     if (req.method === "POST" && path === "/triage/run") {

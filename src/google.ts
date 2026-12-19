@@ -128,3 +128,31 @@ export async function sendMail(token: string, to: string, subject: string, body:
   });
   if (!res.ok) throw new Error(`gmail_envio_${res.status}`);
 }
+
+export interface NewEvent {
+  title: string;
+  start: string; // ISO 8601 con zona horaria
+  end: string;
+  attendees: string[];
+  description?: string;
+  meet: boolean;
+}
+
+/** Crea el evento en el calendario principal. Solo se llama tras la aprobación explícita del usuario. */
+export async function createEvent(token: string, ev: NewEvent): Promise<{ htmlLink: string; meetLink: string | null }> {
+  const body: Record<string, unknown> = {
+    summary: ev.title,
+    description: ev.description || undefined,
+    start: { dateTime: ev.start, timeZone: "Europe/Madrid" },
+    end: { dateTime: ev.end, timeZone: "Europe/Madrid" },
+    attendees: ev.attendees.map((email) => ({ email })),
+  };
+  if (ev.meet) {
+    body.conferenceData = { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: "hangoutsMeet" } } };
+  }
+  const j = await cal<{ htmlLink: string; hangoutLink?: string }>(token, "calendars/primary/events?conferenceDataVersion=1&sendUpdates=all", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  return { htmlLink: j.htmlLink, meetLink: j.hangoutLink ?? null };
+}

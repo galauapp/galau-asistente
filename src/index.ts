@@ -2,8 +2,8 @@ import { Env } from "./env";
 import { deleteAccount, finishLogin, getUser, logout, startLogin } from "./auth";
 import { runAll, runTriage, ensureSchema } from "./triage";
 import { chat } from "./chat";
-import { getAccessToken, sendMail } from "./google";
-import { dashboard, DraftRow, landing, privacy, TriageRow } from "./views";
+import { createEvent, getAccessToken, sendMail } from "./google";
+import { dashboard, DraftRow, EventRow, landing, privacy, TriageRow } from "./views";
 
 // Quita espacios o saltos de línea que se cuelan al pegar secretos en Cloudflare.
 function clean(env: Env): Env {
@@ -44,7 +44,12 @@ export default {
       )
         .bind(user.id)
         .all<DraftRow>();
-      return dashboard(user, results, drafts.results, url.searchParams.get("ok"), url.searchParams.get("err"), url.searchParams.get("sent") === "1");
+      const events = await env.DB.prepare(
+        `SELECT id, title, start_at, end_at, attendees, meet FROM events_pending WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 10`
+      )
+        .bind(user.id)
+        .all<EventRow>();
+      return dashboard(user, results, drafts.results, url.searchParams.get("ok"), url.searchParams.get("err"), url.searchParams.get("sent") === "1", events.results, url.searchParams.get("created") === "1");
     }
 
     if (req.method === "POST" && path === "/chat") {
@@ -86,6 +91,38 @@ export default {
         return Response.redirect(`${url.origin}/dashboard?err=${encodeURIComponent(String(e).replace("Error: ", ""))}`, 303);
       }
       return Response.redirect(`${url.origin}/dashboard?sent=1`, 303);
+    }
+
+    if (req.method === "POST" && (path === "/events/create" || path === "/events/discard")) {
+      const f = await req.formData();
+      const id = String(f.get("id") ?? "");
+      const ev = await env.DB.prepare(
+        `SELECT id, title, start_at, end_at, attendees, description, meet FROM events_pending WHERE id = ? AND user_id = ? AND status = 'pending'`
+      )
+        .bind(id, user.id)
+        .first<{ id: string; title: string; start_at: string; end_at: string; attendees: string; description: string | null; meet: number }>();
+      if (!ev) return Response.redirect(`${url.origin}/dashboard?err=evento_no_encontrado`, 303);
+      if (path === "/events/discard") {
+        await env.DB.prepare("UPDATE events_pending SET status = 'discarded' WHERE id = ?").bind(id).run();
+        return Response.redirect(`${url.origin}/dashboard`, 303);
+      }
+      try {
+        const token = await getAccessToken(env, user.id);
+        const r = await createEvent(token, {
+          title: ev.title,
+          start: ev.start_at,
+          end: ev.end_at,
+          attendees: ev.attendees ? ev.attendees.split(",") : [],
+          description: ev.description ?? undefined,
+          meet: ev.meet === 1,
+        });
+        await env.DB.prepare("UPDATE events_pending SET status = 'created', link = ? WHERE id = ?")
+          .bind(r.meetLink ?? r.htmlLink, id)
+          .run();
+      } catch (e) {
+        return Response.redirect(`${url.origin}/dashboard?err=${encodeURIComponent(String(e).replace("Error: ", ""))}`, 303);
+      }
+      return Response.redirect(`${url.origin}/dashboard?created=1`, 303);
     }
 
     if (req.method === "POST" && path === "/triage/run") {

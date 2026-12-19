@@ -50,6 +50,21 @@ export async function ensureSchema(env: Env): Promise<void> {
   } catch {
     /* la columna ya existe */
   }
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS events_pending (
+       id TEXT PRIMARY KEY,
+       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+       title TEXT NOT NULL,
+       start_at TEXT NOT NULL,
+       end_at TEXT NOT NULL,
+       attendees TEXT NOT NULL,
+       description TEXT,
+       meet INTEGER NOT NULL DEFAULT 1,
+       status TEXT NOT NULL DEFAULT 'pending',
+       link TEXT,
+       created_at INTEGER NOT NULL
+     )`
+  ).run();
   schemaReady = true;
 }
 

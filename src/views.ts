@@ -64,6 +64,20 @@ export interface TriageRow {
   needs_reply: number;
 }
 
+export interface EventRow {
+  id: string;
+  title: string;
+  start_at: string;
+  end_at: string;
+  attendees: string;
+  meet: number;
+}
+
+function fmt(iso: string): string {
+  const d = new Date(iso);
+  return isNaN(+d) ? iso : d.toLocaleString("es-ES", { timeZone: "Europe/Madrid", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+}
+
 export interface DraftRow {
   id: string;
   to_addr: string;
@@ -77,7 +91,9 @@ export function dashboard(
   drafts: DraftRow[] = [],
   ok: string | null = null,
   err: string | null = null,
-  sent = false
+  sent = false,
+  events: EventRow[] = [],
+  created = false
 ): Response {
   const order: Record<string, number> = { alta: 0, media: 1, baja: 2, ignorar: 3 };
   const sorted = [...items].sort((a, b) => (order[a.priority ?? "media"] ?? 1) - (order[b.priority ?? "media"] ?? 1));
@@ -103,9 +119,22 @@ export function dashboard(
         )
         .join("")
     : `<div class="card muted">No hay borradores pendientes.</div>`;
+  const eventRows = events.length
+    ? events
+        .map(
+          (e) => `<div class="card"><strong>${esc(e.title)}</strong><br>${esc(fmt(e.start_at))} → ${esc(fmt(e.end_at))} (hora de Madrid)
+<p class="muted">Invitados: ${esc(e.attendees || "ninguno")} · ${e.meet ? "con enlace de Google Meet" : "sin videollamada"}</p>
+<form method="post" action="/events/create"><input type="hidden" name="id" value="${esc(e.id)}">
+<button class="btn" onclick="return confirm('¿Crear el evento y enviar la invitación a los asistentes?')">Aprobar y crear</button>
+<button class="btn ghost" formaction="/events/discard">Descartar</button></form></div>`
+        )
+        .join("")
+    : `<div class="card muted">No hay eventos pendientes. Pídele a GALAU en el chat que agende una reunión.</div>`;
   const banner = err
     ? `<div class="card">No se pudo revisar: ${esc(err)}. Si dice token_caducado, sal y vuelve a entrar con Google (en modo prueba la conexión caduca cada 7 días).</div>`
-    : sent
+    : created
+      ? `<div class="card">Evento creado en tu calendario. Los invitados recibirán la invitación de Google.</div>`
+      : sent
       ? `<div class="card">Correo enviado.</div>`
       : ok !== null
       ? `<div class="card">Revisión terminada: ${esc(ok)} correos nuevos analizados.</div>`
@@ -128,6 +157,7 @@ try{const r=await fetch('/chat',{method:'POST',headers:{'content-type':'applicat
 </script>
 <h2>Prioridades</h2>${rows}
 <h2>Borradores pendientes de tu aprobación</h2>${draftRows}
+<h2>Eventos pendientes de tu aprobación</h2>${eventRows}
 <h2>Tus datos</h2>
 <form method="post" action="/account/delete" onsubmit="return confirm('Se borrarán todos tus datos. ¿Seguro?')">
 <button class="btn ghost">Borrar mis datos y desconectar</button></form>`

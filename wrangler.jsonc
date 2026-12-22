@@ -2,6 +2,8 @@
   "name": "galau-asistente",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // Iconos y manifiesto de la app instalable
+  "assets": { "directory": "./public" },
   "observability": { "enabled": true },
   "d1_databases": [
     {

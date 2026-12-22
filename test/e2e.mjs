@@ -90,6 +90,7 @@ t("login de Google conserva el usuario y migra", async () => {
   assert.equal((await one("SELECT COUNT(*) n FROM users")).n, 1);
   const html = await (await g.go("/dashboard")).text();
   assert.match(html, /Antiguo/); assert.match(html, /con Google Meet · calendario de Google/); assert.match(html, /Conexiones/);
+  assert.match(html, /10:00–11:00/); assert.match(html, /manifest\.webmanifest/);
 });
 t("el estado OAuth exige el mismo navegador y proveedor", async () => {
   const a = client(), b = client();
@@ -210,6 +211,55 @@ t("el cron respeta 50 peticiones", async () => {
   const used = calls.length - n;
   console.log("       peticiones del cron:", used);
   assert.ok(used > 20 && used <= 50, `usadas ${used}`);
+});
+
+// Uso real en un navegador con tamaño de iPhone (se omite si no hay Playwright)
+let pw = null;
+try { pw = (await import("node:module")).createRequire(import.meta.url)("playwright"); } catch {}
+if (pw) t("panel en iPhone: pestañas, chat y propuesta sin recargar", async () => {
+  cfg.googleDown = false; cfg.gmailCount = 3;
+  const b = await pw.chromium.launch();
+  const ctx = await b.newContext({ ...pw.devices["iPhone 14"] });
+  const errors = [];
+  await ctx.route("**/*", async (route) => {
+    const q = route.request(), u = new URL(q.url());
+    if (u.origin !== O) return route.abort();
+    if (/\.(png|webmanifest)$/.test(u.pathname)) return route.fulfill({ body: readFileSync("public" + u.pathname) });
+    const r = await g.go(u.pathname + u.search, { method: q.method(), body: q.postData() ?? undefined, headers: q.postData() ? { "content-type": q.headers()["content-type"] } : {} });
+    if (r.status >= 300 && r.status < 400) return route.fulfill({ status: 200, contentType: "text/html", body: `<script>location.replace(${JSON.stringify(new URL(r.headers.get("location"), O).href)})</script>` });
+    return route.fulfill({ status: r.status, contentType: r.headers.get("content-type"), body: await r.text() });
+  });
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => errors.push(e.message)); page.on("dialog", (d) => d.accept());
+  const shot = async (n) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
+  await page.goto(O + "/"); await shot("0-inicio");
+  await page.goto(O + "/dashboard");
+  assert.ok(await page.locator("#install").isVisible()); await page.getByText("Ahora no").click();
+  const n0 = Number(await page.locator("#badge").textContent());
+  await shot("1-hoy");
+  await page.locator("#pending textarea").first().fill("Texto a medias");
+  await page.getByRole("button", { name: "Chat" }).click();
+  cfg.claude = (x) => Array.isArray(x.messages.at(-1).content) ? { stop_reason: "end_turn", content: [{ type: "text", text: "He preparado la reunión. Apruébala en la pestaña Hoy." }] } : { stop_reason: "tool_use", content: [{ type: "tool_use", id: "1", name: "proponer_evento", input: ev("meet", { titulo: "Café con Laura" }) }] };
+  await page.locator("#msg").fill("agenda un café"); await page.locator("#chat button").click();
+  await page.getByText("He preparado la reunión").waitFor();
+  await page.waitForFunction((n) => Number(document.getElementById("badge").textContent) === n + 1, n0);
+  await shot("2-chat");
+  await page.getByRole("button", { name: "Hoy" }).click();
+  assert.equal(await page.locator("#pending textarea").first().inputValue(), "Texto a medias");
+  await shot("3-propuesta");
+  await page.locator("#pending .card", { hasText: "Café con Laura" }).getByText("Aprobar y crear").click();
+  await page.getByText("Evento creado en tu calendario").waitFor();
+  for (const [name, f] of [["Correos", "4-correos"], ["Ajustes", "5-ajustes"], ["Chat", "6-chat"]]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, name + " se desborda");
+    assert.equal(await page.getByText("Evento creado en tu calendario").isVisible(), false);
+    assert.deepEqual(await page.locator(".btn:visible").evaluateAll((x) => x.filter((b) => b.offsetHeight > 50).map((b) => b.textContent)), []);
+    await shot(f);
+  }
+  assert.ok(await page.getByText("He preparado la reunión").isVisible());
+  await page.emulateMedia({ colorScheme: "dark" }); await page.getByRole("button", { name: "Hoy" }).click(); await shot("7-oscuro");
+  assert.deepEqual(errors, []);
+  await b.close();
 });
 
 let bad = 0;

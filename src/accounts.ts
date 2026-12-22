@@ -59,9 +59,9 @@ export function planEvent(l: UserLinks, video: Video, wanted?: string): { accoun
   const accounts = accountsOf(l);
   if (!accounts.length) return { error: "no hay ningún calendario conectado" };
   if (video === "meet") return l.google ? { account: "google" } : { error: "Google Meet necesita una cuenta de Google conectada" };
-  if (video === "zoom" && !l.zoom && !l.zoomLink) return { error: "Zoom no está configurado: conéctalo o guarda un enlace fijo en la sección Conexiones del panel" };
+  if (video === "zoom" && !l.zoom && !l.zoomLink) return { error: "Zoom no está configurado: conéctalo o guarda un enlace fijo en Ajustes, apartado Conexiones" };
   if (video === "teams" && !l.teamsLink) {
-    return l.microsoft ? { account: "microsoft" } : { error: "Teams no está configurado: conecta Outlook de empresa o guarda un enlace fijo en la sección Conexiones del panel" };
+    return l.microsoft ? { account: "microsoft" } : { error: "Teams no está configurado: conecta Outlook de empresa o guarda un enlace fijo en Ajustes, apartado Conexiones" };
   }
   return { account: accounts.includes(wanted as Account) ? (wanted as Account) : accounts[0] };
 }
@@ -112,12 +112,12 @@ export async function createApproved(env: Env, userId: string, ev: PendingEvent)
 
 const MESSAGES: Record<string, string> = {
   token_caducado: "Tu conexión con Google ha caducado (en pruebas dura 7 días). Sal y vuelve a entrar con Google.",
-  microsoft_caducado: "Tu conexión con Outlook ha caducado. Vuelve a conectarla en Conexiones.",
-  zoom_caducado: "Tu conexión con Zoom ha caducado. Vuelve a conectarla en Conexiones.",
+  microsoft_caducado: "Tu conexión con Outlook ha caducado. Vuelve a conectarla en Ajustes.",
+  zoom_caducado: "Tu conexión con Zoom ha caducado. Vuelve a conectarla en Ajustes.",
   microsoft_no_conectado: "Outlook no está conectado.",
   zoom_no_conectado: "Zoom no está conectado.",
-  zoom_no_configurado: "Zoom no está configurado. Conéctalo o guarda un enlace fijo en Conexiones.",
-  teams_solo_empresa: "Tu cuenta de Outlook es personal y Microsoft solo crea enlaces de Teams con cuentas de empresa. Guarda un enlace fijo de Teams en Conexiones y vuelve a aprobar el evento.",
+  zoom_no_configurado: "Zoom no está configurado. Conéctalo o guarda un enlace fijo en Ajustes.",
+  teams_solo_empresa: "Tu cuenta de Outlook es personal y Microsoft solo crea enlaces de Teams con cuentas de empresa. Guarda un enlace fijo de Teams en Ajustes y vuelve a aprobar el evento.",
   sin_cuentas_conectadas: "No hay ninguna cuenta de correo conectada.",
   fechas_no_validas: "Las fechas no son válidas.",
   enlace_no_valido: "Ese enlace no es válido. Debe empezar por https:// y ser de zoom.us, teams.microsoft.com o teams.live.com.",

@@ -1,16 +1,16 @@
-import { Env } from "./env";
-import { deleteAccount, finishLogin, getUser, logout, startLogin } from "./auth";
-import { runAll, runTriage, ensureSchema } from "./triage";
+import { Env, microsoftReady, SECRET_NAMES, zoomReady } from "./env";
+import { Account, createApproved, errorText, PendingEvent, sendFrom } from "./accounts";
+import { deleteAccount, finishOAuth, getUser, logout, startOAuth } from "./auth";
 import { chat } from "./chat";
-import { createEvent, getAccessToken, sendMail } from "./google";
+import { checkRoomLink, getLinks } from "./connections";
+import { ensureSchema } from "./schema";
+import { runAll, runTriage } from "./triage";
 import { dashboard, DraftRow, EventRow, landing, privacy, TriageRow } from "./views";
 
 // Quita espacios o saltos de línea que se cuelan al pegar secretos en Cloudflare.
 function clean(env: Env): Env {
-  const e = { ...env } as Env;
-  for (const k of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ENCRYPTION_KEY", "ANTHROPIC_API_KEY"] as const) {
-    if (typeof e[k] === "string") (e as any)[k] = (e[k] as string).trim();
-  }
+  const e = { ...env };
+  for (const k of SECRET_NAMES) if (typeof e[k] === "string") e[k] = e[k]!.trim();
   return e;
 }
 
@@ -19,124 +19,158 @@ export default {
     const env = clean(rawEnv);
     const url = new URL(req.url);
     const path = url.pathname;
+    const get = req.method === "GET";
+    const post = req.method === "POST";
+    const back = (q = "") => Response.redirect(`${url.origin}/dashboard${q}`, 303);
+    const fail = (e: unknown) => back(`?err=${encodeURIComponent(errorText(e).slice(0, 400))}`);
 
-    if (req.method === "GET" && path === "/") return landing();
-    if (req.method === "GET" && path === "/privacy") return privacy();
-    if (req.method === "GET" && path === "/health") return new Response("ok");
+    if (get && path === "/") return landing(microsoftReady(env));
+    if (get && path === "/privacy") return privacy();
+    if (get && path === "/health") return new Response("ok");
 
-    if (req.method === "GET" && path === "/auth/login") return startLogin(env, url);
-    if (req.method === "GET" && path === "/auth/callback") return finishLogin(env, url);
-    if (req.method === "POST" && path === "/auth/logout") return logout(env, req);
+    await ensureSchema(env);
+
+    if (get && path === "/auth/login") return startOAuth(env, url, "google", null);
+    if (get && path === "/auth/microsoft/login") return startOAuth(env, url, "microsoft", null);
+    if (get && path === "/auth/callback") return finishOAuth(env, req, url, "google");
+    if (get && path === "/auth/microsoft/callback") return finishOAuth(env, req, url, "microsoft");
+    if (get && path === "/auth/zoom/callback") return finishOAuth(env, req, url, "zoom");
+    if (post && path === "/auth/logout") return logout(env, req);
 
     const user = await getUser(env, req);
     if (!user) return Response.redirect(`${url.origin}/`, 302);
 
-    if (req.method === "GET" && path === "/dashboard") {
-      await ensureSchema(env);
-      const { results } = await env.DB.prepare(
-        `SELECT sender, subject, summary, action, priority, needs_reply FROM triage_items
-         WHERE user_id = ? ORDER BY created_at DESC LIMIT 40`
-      )
-        .bind(user.id)
-        .all<TriageRow>();
-      const drafts = await env.DB.prepare(
-        `SELECT id, to_addr, subject, body FROM drafts WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 20`
-      )
-        .bind(user.id)
-        .all<DraftRow>();
-      const events = await env.DB.prepare(
-        `SELECT id, title, start_at, end_at, attendees, meet FROM events_pending WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 10`
-      )
-        .bind(user.id)
-        .all<EventRow>();
-      return dashboard(user, results, drafts.results, url.searchParams.get("ok"), url.searchParams.get("err"), url.searchParams.get("sent") === "1", events.results, url.searchParams.get("created") === "1");
+    if (get && path === "/dashboard") {
+      const [items, drafts, events] = await env.DB.batch([
+        env.DB.prepare(
+          `SELECT sender, subject, summary, action, priority, needs_reply, account FROM triage_items WHERE user_id = ? ORDER BY created_at DESC LIMIT 40`
+        ).bind(user.id),
+        env.DB.prepare(
+          `SELECT id, to_addr, subject, body, account FROM drafts WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 20`
+        ).bind(user.id),
+        env.DB.prepare(
+          `SELECT id, title, start_at, end_at, attendees, account, COALESCE(video, CASE meet WHEN 1 THEN 'meet' ELSE 'ninguna' END) AS video
+           FROM events_pending WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 10`
+        ).bind(user.id),
+      ]);
+      const q = url.searchParams;
+      const notice = q.has("sent")
+        ? "Correo enviado."
+        : q.has("created")
+          ? "Evento creado en tu calendario. Los invitados recibirán la invitación."
+          : q.has("linked")
+            ? "Cuenta conectada."
+            : q.has("saved")
+              ? "Cambios guardados."
+              : q.has("ok")
+                ? `Revisión terminada: ${Number(q.get("ok")) || 0} correos nuevos analizados.`
+                : null;
+      return dashboard({
+        user,
+        items: items.results as unknown as TriageRow[],
+        drafts: drafts.results as unknown as DraftRow[],
+        events: events.results as unknown as EventRow[],
+        links: await getLinks(env, user.id),
+        available: { microsoft: microsoftReady(env), zoom: zoomReady(env) },
+        notice,
+        error: q.get("err"),
+      });
     }
 
-    if (req.method === "POST" && path === "/chat") {
+    if (post && path === "/connections/microsoft") return startOAuth(env, url, "microsoft", user.id);
+    if (post && path === "/connections/zoom") return startOAuth(env, url, "zoom", user.id);
+
+    if (post && path === "/connections/disconnect") {
+      const provider = String((await req.formData()).get("provider") ?? "");
+      // Quien entró con Microsoft no puede quitarla: perdería el acceso a su cuenta
+      if (provider === "microsoft" && user.email.startsWith("microsoft:")) return fail("Outlook es tu forma de entrar. Para quitarla usa Borrar mis datos.");
+      await env.DB.prepare("DELETE FROM connections WHERE user_id = ? AND provider = ?").bind(user.id, provider).run();
+      return back("?saved=1");
+    }
+
+    if (post && path === "/settings/links") {
+      const f = await req.formData();
+      const zoom = checkRoomLink("zoom", String(f.get("zoom") ?? ""));
+      const teams = checkRoomLink("teams", String(f.get("teams") ?? ""));
+      if (zoom === null || teams === null) return fail("enlace_no_valido");
+      await env.DB.prepare(
+        `INSERT INTO user_settings (user_id, zoom_link, teams_link) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET zoom_link = excluded.zoom_link, teams_link = excluded.teams_link`
+      )
+        .bind(user.id, zoom || null, teams || null)
+        .run();
+      return back("?saved=1");
+    }
+
+    if (post && path === "/chat") {
       if (!(req.headers.get("content-type") ?? "").includes("application/json")) return new Response("Bad request", { status: 400 });
       try {
-        await ensureSchema(env);
         const b = (await req.json()) as { message?: string; history?: { role: string; text: string }[] };
-        const reply = await chat(env, user.id, b.history ?? [], b.message ?? "");
-        return Response.json({ reply });
+        return Response.json({ reply: await chat(env, user.id, b.history ?? [], b.message ?? "") });
       } catch (e) {
-        const m = String(e).replace("Error: ", "");
-        return Response.json({ reply: m === "token_caducado" ? "Tu conexión con Google caducó. Sal y vuelve a entrar con Google." : `Error: ${m}` });
+        return Response.json({ reply: `Error: ${errorText(e)}` });
       }
     }
 
-    if (req.method === "POST" && (path === "/drafts/send" || path === "/drafts/discard")) {
+    if (post && (path === "/drafts/send" || path === "/drafts/discard")) {
       const f = await req.formData();
       const id = String(f.get("id") ?? "");
+      const next = path === "/drafts/send" ? "approved" : "discarded";
+      // Se reserva de forma atómica: un doble clic no envía dos veces
       const d = await env.DB.prepare(
-        `SELECT d.id, d.to_addr, d.subject, d.body, t.gmail_thread_id FROM drafts d LEFT JOIN triage_items t ON t.id = d.triage_item_id
-         WHERE d.id = ? AND d.user_id = ? AND d.status = 'pending'`
+        `UPDATE drafts SET status = ? WHERE id = ? AND user_id = ? AND status = 'pending' RETURNING to_addr, subject, body, account, triage_item_id`
       )
-        .bind(id, user.id)
-        .first<{ id: string; to_addr: string; subject: string; body: string; gmail_thread_id: string | null }>();
-      if (!d) return Response.redirect(`${url.origin}/dashboard?err=borrador_no_encontrado`, 303);
-      if (path === "/drafts/discard") {
-        await env.DB.prepare("UPDATE drafts SET status = 'discarded' WHERE id = ?").bind(id).run();
-        return Response.redirect(`${url.origin}/dashboard`, 303);
-      }
-      // El usuario pulsó Enviar: puede haber editado el texto antes.
-      const body = String(f.get("body") ?? d.body).slice(0, 4000);
+        .bind(next, id, user.id)
+        .first<{ to_addr: string; subject: string; body: string; account: Account; triage_item_id: string | null }>();
+      if (!d) return fail("ya_procesado");
+      if (next === "discarded") return back();
+      const body = String(f.get("body") ?? d.body).slice(0, 4000); // puede haberlo editado
       try {
-        const token = await getAccessToken(env, user.id);
-        await sendMail(token, d.to_addr, d.subject, body, d.gmail_thread_id);
-        await env.DB.prepare("UPDATE drafts SET status = 'sent', body = ?, sent_at = ? WHERE id = ?")
-          .bind(body, Math.floor(Date.now() / 1000), id)
-          .run();
+        const t = d.triage_item_id
+          ? await env.DB.prepare("SELECT gmail_thread_id FROM triage_items WHERE id = ?").bind(d.triage_item_id).first<{ gmail_thread_id: string }>()
+          : null;
+        await sendFrom(env, user.id, d.account, d.to_addr, d.subject, body, t?.gmail_thread_id ?? null);
       } catch (e) {
-        return Response.redirect(`${url.origin}/dashboard?err=${encodeURIComponent(String(e).replace("Error: ", ""))}`, 303);
+        await env.DB.prepare("UPDATE drafts SET status = 'pending', body = ? WHERE id = ?").bind(body, id).run();
+        return fail(e);
       }
-      return Response.redirect(`${url.origin}/dashboard?sent=1`, 303);
+      await env.DB.prepare("UPDATE drafts SET status = 'sent', body = ?, sent_at = ? WHERE id = ?").bind(body, Math.floor(Date.now() / 1000), id).run();
+      return back("?sent=1");
     }
 
-    if (req.method === "POST" && (path === "/events/create" || path === "/events/discard")) {
-      const f = await req.formData();
-      const id = String(f.get("id") ?? "");
+    if (post && (path === "/events/create" || path === "/events/discard")) {
+      const id = String((await req.formData()).get("id") ?? "");
+      const next = path === "/events/create" ? "creating" : "discarded";
       const ev = await env.DB.prepare(
-        `SELECT id, title, start_at, end_at, attendees, description, meet FROM events_pending WHERE id = ? AND user_id = ? AND status = 'pending'`
+        `UPDATE events_pending SET status = ? WHERE id = ? AND user_id = ? AND status = 'pending'
+         RETURNING id, title, start_at, end_at, attendees, description, account, video_link,
+           COALESCE(video, CASE meet WHEN 1 THEN 'meet' ELSE 'ninguna' END) AS video`
       )
-        .bind(id, user.id)
-        .first<{ id: string; title: string; start_at: string; end_at: string; attendees: string; description: string | null; meet: number }>();
-      if (!ev) return Response.redirect(`${url.origin}/dashboard?err=evento_no_encontrado`, 303);
-      if (path === "/events/discard") {
-        await env.DB.prepare("UPDATE events_pending SET status = 'discarded' WHERE id = ?").bind(id).run();
-        return Response.redirect(`${url.origin}/dashboard`, 303);
-      }
+        .bind(next, id, user.id)
+        .first<PendingEvent>();
+      if (!ev) return fail("ya_procesado");
+      if (next === "discarded") return back();
+      let link: string;
       try {
-        const token = await getAccessToken(env, user.id);
-        const r = await createEvent(token, {
-          title: ev.title,
-          start: ev.start_at,
-          end: ev.end_at,
-          attendees: ev.attendees ? ev.attendees.split(",") : [],
-          description: ev.description ?? undefined,
-          meet: ev.meet === 1,
-        });
-        await env.DB.prepare("UPDATE events_pending SET status = 'created', link = ? WHERE id = ?")
-          .bind(r.meetLink ?? r.htmlLink, id)
-          .run();
+        link = await createApproved(env, user.id, ev);
       } catch (e) {
-        return Response.redirect(`${url.origin}/dashboard?err=${encodeURIComponent(String(e).replace("Error: ", ""))}`, 303);
+        await env.DB.prepare("UPDATE events_pending SET status = 'pending' WHERE id = ?").bind(id).run();
+        return fail(e);
       }
-      return Response.redirect(`${url.origin}/dashboard?created=1`, 303);
+      await env.DB.prepare("UPDATE events_pending SET status = 'created', link = ? WHERE id = ?").bind(link, id).run();
+      return back("?created=1");
     }
 
-    if (req.method === "POST" && path === "/triage/run") {
-      let msg = "";
+    if (post && path === "/triage/run") {
       try {
         const r = await runTriage(env, user.id);
-        msg = `?ok=${r.analizados}`;
+        return back(`?ok=${r.analizados}${r.avisos.length ? `&err=${encodeURIComponent(r.avisos.join(" ").slice(0, 400))}` : ""}`);
       } catch (e) {
-        msg = `?err=${encodeURIComponent(String(e).replace("Error: ", ""))}`;
+        return fail(e);
       }
-      return Response.redirect(`${url.origin}/dashboard${msg}`, 303);
     }
 
-    if (req.method === "POST" && path === "/account/delete") {
+    if (post && path === "/account/delete") {
       await deleteAccount(env, user.id);
       return logout(env, req);
     }
@@ -144,9 +178,9 @@ export default {
     return new Response("No encontrado", { status: 404 });
   },
 
-  // Se ejecuta cada 30 minutos (ver "triggers" en wrangler.jsonc).
-  // Pendiente: leer correos nuevos, clasificarlos con Claude y guardar borradores.
+  // Cada 30 minutos (ver "triggers" en wrangler.jsonc)
   async scheduled(_event: ScheduledController, rawEnv: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runAll(clean(rawEnv)));
+    const env = clean(rawEnv);
+    ctx.waitUntil(ensureSchema(env).then(() => runAll(env)));
   },
 } satisfies ExportedHandler<Env>;

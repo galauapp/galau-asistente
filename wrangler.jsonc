@@ -14,4 +14,5 @@
   "triggers": { "crons": ["*/30 * * * *"] }
   // Secretos (se guardan en Cloudflare, nunca en el repositorio):
   //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ENCRYPTION_KEY, ANTHROPIC_API_KEY
+  //   Opcionales: MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET
 }

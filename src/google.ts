@@ -136,6 +136,7 @@ export interface NewEvent {
   attendees: string[];
   description?: string;
   meet: boolean;
+  location?: string;
 }
 
 /** Crea el evento en el calendario principal. Solo se llama tras la aprobación explícita del usuario. */
@@ -143,6 +144,7 @@ export async function createEvent(token: string, ev: NewEvent): Promise<{ htmlLi
   const body: Record<string, unknown> = {
     summary: ev.title,
     description: ev.description || undefined,
+    location: ev.location,
     start: { dateTime: ev.start, timeZone: "Europe/Madrid" },
     end: { dateTime: ev.end, timeZone: "Europe/Madrid" },
     attendees: ev.attendees.map((email) => ({ email })),

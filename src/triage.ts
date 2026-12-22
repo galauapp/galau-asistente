@@ -1,6 +1,9 @@
 import { Env } from "./env";
 import { randomToken } from "./crypto";
-import { MailMeta, getAccessToken, getMeta, listRecentUnread } from "./google";
+import { Account, accountsOf, accountToken, errorText } from "./accounts";
+import { getLinks } from "./connections";
+import { MailMeta, getMeta, listRecentUnread } from "./google";
+import { msRecent } from "./microsoft";
 
 const MODEL = "claude-haiku-5-5";
 const MAX_PER_RUN = 30; // 30 correos ≈ 33 peticiones, dentro del límite de 50 del plan gratuito de Cloudflare
@@ -21,7 +24,7 @@ Responde SOLO con un array JSON: [{"id":"...","priority":"...","summary":"...","
 
 async function classify(env: Env, mails: MailMeta[]): Promise<Verdict[]> {
   const content = mails
-    .map((m) => `<correo id="${m.id}">\nDe: ${m.from}\nAsunto: ${m.subject}\nExtracto: ${m.snippet}\n</correo>`)
+    .map((m, i) => `<correo id="${i + 1}">\nDe: ${m.from}\nAsunto: ${m.subject}\nExtracto: ${m.snippet}\n</correo>`)
     .join("\n");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -34,93 +37,93 @@ async function classify(env: Env, mails: MailMeta[]): Promise<Verdict[]> {
   const start = text.indexOf("[");
   const end = text.lastIndexOf("]");
   const arr = JSON.parse(text.slice(start, end + 1)) as Verdict[];
-  return arr.filter((v) => mails.some((m) => m.id === v.id));
+  return arr.filter((v) => mails[Number(v.id) - 1]);
 }
 
 function senderEmail(from: string): string {
   return from.match(/<([^>]+)>/)?.[1] ?? from;
 }
 
-let schemaReady = false;
-/** Añade columnas nuevas a la base de datos si faltan (migración automática). */
-export async function ensureSchema(env: Env): Promise<void> {
-  if (schemaReady) return;
-  try {
-    await env.DB.prepare("ALTER TABLE triage_items ADD COLUMN action TEXT").run();
-  } catch {
-    /* la columna ya existe */
-  }
-  await env.DB.prepare(
-    `CREATE TABLE IF NOT EXISTS events_pending (
-       id TEXT PRIMARY KEY,
-       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-       title TEXT NOT NULL,
-       start_at TEXT NOT NULL,
-       end_at TEXT NOT NULL,
-       attendees TEXT NOT NULL,
-       description TEXT,
-       meet INTEGER NOT NULL DEFAULT 1,
-       status TEXT NOT NULL DEFAULT 'pending',
-       link TEXT,
-       created_at INTEGER NOT NULL
-     )`
-  ).run();
-  schemaReady = true;
-}
+/** Revisa los correos nuevos de una cuenta. maxNew limita las peticiones externas (50 por ejecución en el plan gratuito). */
+async function triageAccount(env: Env, userId: string, account: Account, maxNew: number): Promise<number> {
+  const token = await accountToken(env, userId, account);
+  // Outlook devuelve los datos en la propia lista; Gmail necesita una petición por correo
+  const outlook = account === "microsoft" ? await msRecent(token, MAX_PER_RUN) : null;
+  const recent: { id: string }[] = outlook ?? (await listRecentUnread(token, MAX_PER_RUN));
+  if (!recent.length) return 0;
 
-/** Revisa los correos nuevos de un usuario: clasifica y guarda resumen y borradores pendientes. */
-export async function runTriage(env: Env, userId: string): Promise<{ analizados: number }> {
-  await ensureSchema(env);
-  const token = await getAccessToken(env, userId);
-  const recent = await listRecentUnread(token, MAX_PER_RUN);
-  if (!recent.length) return { analizados: 0 };
-
-  const placeholders = recent.map(() => "?").join(",");
   const seen = await env.DB.prepare(
-    `SELECT gmail_message_id FROM triage_items WHERE user_id = ? AND gmail_message_id IN (${placeholders})`
+    `SELECT gmail_message_id FROM triage_items WHERE user_id = ? AND gmail_message_id IN (${recent.map(() => "?").join(",")})`
   )
     .bind(userId, ...recent.map((r) => r.id))
     .all<{ gmail_message_id: string }>();
   const seenIds = new Set(seen.results.map((r) => r.gmail_message_id));
-  const fresh = recent.filter((r) => !seenIds.has(r.id));
-  if (!fresh.length) return { analizados: 0 };
+  const fresh = recent.filter((r) => !seenIds.has(r.id)).slice(0, maxNew);
+  if (!fresh.length) return 0;
 
-  const mails = await Promise.all(fresh.map((f) => getMeta(token, f.id)));
+  const mails = outlook ? outlook.filter((m) => fresh.some((f) => f.id === m.id)) : await Promise.all(fresh.map((f) => getMeta(token, f.id)));
   const verdicts = await classify(env, mails);
 
   const ts = Math.floor(Date.now() / 1000);
   const stmts: D1PreparedStatement[] = [];
   for (const v of verdicts) {
-    const m = mails.find((x) => x.id === v.id)!;
+    const m = mails[Number(v.id) - 1];
     const itemId = randomToken(12);
     const priority = ["alta", "media", "baja", "ignorar"].includes(v.priority) ? v.priority : "media";
     stmts.push(
       env.DB.prepare(
-        `INSERT OR IGNORE INTO triage_items (id, user_id, gmail_message_id, gmail_thread_id, sender, subject, summary, action, priority, needs_reply, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)`
-      ).bind(itemId, userId, m.id, m.threadId, m.from, m.subject, String(v.summary ?? "").slice(0, 300), String(v.action ?? "").slice(0, 200), priority, v.needs_reply ? 1 : 0, ts)
+        `INSERT OR IGNORE INTO triage_items (id, user_id, gmail_message_id, gmail_thread_id, sender, subject, summary, action, priority, needs_reply, created_at, account)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).bind(itemId, userId, m.id, m.threadId, m.from, m.subject, String(v.summary ?? "").slice(0, 300), String(v.action ?? "").slice(0, 200), priority, v.needs_reply ? 1 : 0, ts, account)
     );
     if (v.needs_reply && v.draft) {
       stmts.push(
         env.DB.prepare(
-          `INSERT INTO drafts (id, user_id, triage_item_id, to_addr, subject, body, status, created_at)
-           VALUES (?,?,?,?,?,?, 'pending', ?)`
-        ).bind(randomToken(12), userId, itemId, senderEmail(m.from), m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`, String(v.draft).slice(0, 4000), ts)
+          `INSERT INTO drafts (id, user_id, triage_item_id, to_addr, subject, body, status, created_at, account)
+           VALUES (?,?,?,?,?,?, 'pending', ?, ?)`
+        ).bind(randomToken(12), userId, itemId, senderEmail(m.from), m.subject.startsWith("Re:") ? m.subject : `Re: ${m.subject}`, String(v.draft).slice(0, 4000), ts, account)
       );
     }
   }
   if (stmts.length) await env.DB.batch(stmts);
-  return { analizados: verdicts.length };
+  return verdicts.length;
 }
 
-/** Lo ejecuta el cron: revisa a todos los usuarios conectados. */
-export async function runAll(env: Env): Promise<void> {
-  const { results } = await env.DB.prepare("SELECT user_id FROM google_tokens").all<{ user_id: string }>();
-  for (const u of results) {
+/** Revisión manual: todas las cuentas del usuario. Un fallo en una no impide revisar la otra. */
+export async function runTriage(env: Env, userId: string): Promise<{ analizados: number; avisos: string[] }> {
+  const accounts = accountsOf(await getLinks(env, userId));
+  if (!accounts.length) throw new Error("sin_cuentas_conectadas");
+  let analizados = 0;
+  const avisos: string[] = [];
+  for (const a of accounts) {
     try {
-      await runTriage(env, u.user_id);
+      analizados += await triageAccount(env, userId, a, MAX_PER_RUN);
     } catch (e) {
-      console.log("triage_error", u.user_id, String(e));
+      console.log("triage_error", userId, a, String(e));
+      avisos.push(errorText(e));
+    }
+  }
+  if (avisos.length === accounts.length) throw new Error(avisos.join(" "));
+  return { analizados, avisos };
+}
+
+/** Lo ejecuta el cron. Reparte el límite de peticiones; lo que no quepa entra en la siguiente pasada. */
+export async function runAll(env: Env): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (SELECT user_id, 'google' AS account FROM google_tokens
+     UNION ALL SELECT user_id, 'microsoft' FROM connections WHERE provider = 'microsoft') ORDER BY RANDOM()`
+  ).all<{ user_id: string; account: Account }>();
+  let budget = 48;
+  for (const u of results) {
+    if (budget < 4) break;
+    const maxNew = Math.min(10, budget - 3); // token + lista + Claude = 3
+    budget -= 3;
+    try {
+      const n = await triageAccount(env, u.user_id, u.account, maxNew);
+      if (u.account === "google") budget -= n;
+    } catch (e) {
+      if (u.account === "google") budget -= maxNew; // no sabemos cuántas llegó a gastar
+      console.log("triage_error", u.user_id, u.account, String(e));
     }
   }
 }
